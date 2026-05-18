@@ -1,0 +1,771 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>LifeOS</title>
+
+    <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+    <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://unpkg.com/lucide@latest"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/3.9.1/chart.min.js"></script>
+
+    <style>
+        .custom-scrollbar::-webkit-scrollbar { width: 6px; }
+        .custom-scrollbar::-webkit-scrollbar-track { background: transparent; }
+        .custom-scrollbar::-webkit-scrollbar-thumb { background-color: rgba(156,163,175,0.5); border-radius: 20px; }
+        @keyframes fadeIn    { from { opacity:0; }                          to { opacity:1; } }
+        @keyframes fadeInUp  { from { opacity:0; transform:translateY(10px);} to { opacity:1; transform:translateY(0);} }
+        @keyframes pulse-ring{ 0%{transform:scale(0.8);box-shadow:0 0 0 0 rgba(59,130,246,.7);}
+                               70%{transform:scale(1);  box-shadow:0 0 0 10px rgba(59,130,246,0);}
+                               100%{transform:scale(0.8);box-shadow:0 0 0 0 rgba(59,130,246,0);} }
+        .animate-fade-in     { animation: fadeIn   0.8s ease-out forwards; }
+        .animate-fade-in-up  { animation: fadeInUp 0.8s ease-out forwards; }
+        .listening-pulse     { animation: pulse-ring 2s infinite; }
+        * { -webkit-tap-highlight-color: transparent; }
+        input[type="number"]::-webkit-inner-spin-button,
+        input[type="number"]::-webkit-outer-spin-button { -webkit-appearance:none; margin:0; }
+        input[type="number"] { -moz-appearance: textfield; }
+    </style>
+</head>
+<body class="bg-gray-50 text-gray-900 transition-colors duration-500">
+<div id="root"></div>
+
+<script type="text/babel">
+const { useState, useEffect, useRef } = React;
+
+// ── API base URL ──────────────────────────────────────────────────────────────
+const API = 'http://localhost:8080/api';
+
+// ── Helpers ───────────────────────────────────────────────────────────────────
+const fmt = async (res) => {
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    if (res.status === 204) return null;
+    return res.json();
+};
+const get  = (url)        => fetch(`${API}${url}`).then(fmt);
+const post = (url, body)  => fetch(`${API}${url}`, { method:'POST',   headers:{'Content-Type':'application/json'}, body: JSON.stringify(body) }).then(fmt);
+const put  = (url, body)  => fetch(`${API}${url}`, { method:'PUT',    headers:{'Content-Type':'application/json'}, body: JSON.stringify(body) }).then(fmt);
+const del  = (url)        => fetch(`${API}${url}`, { method:'DELETE' }).then(fmt);
+
+const formatDateKey = (date) => {
+    const d = new Date(date);
+    return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
+};
+
+const daysMap  = ['Mon','Tue','Wed','Thu','Fri','Sat','Sun'];
+const monthMap = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+
+const getWeekDates = (startDate) => {
+    const d = new Date(startDate);
+    const dow = d.getDay();
+    const dist = dow === 0 ? 6 : dow - 1;
+    const monday = new Date(d);
+    monday.setDate(d.getDate() - dist);
+    return Array.from({ length:7 }).map((_,i) => {
+        const day = new Date(monday);
+        day.setDate(monday.getDate() + i);
+        return {
+            name:    daysMap[i],
+            dateNum: day.getDate(),
+            month:   monthMap[day.getMonth()],
+            dateKey: formatDateKey(day),
+            isToday: formatDateKey(new Date()) === formatDateKey(day)
+        };
+    });
+};
+
+const categories = [
+    { id:'food',      name:'Food & Dining',    icon:'coffee',       color:'bg-orange-500', keywords:['coffee','tea','lunch','dinner','breakfast','food','burger','pizza','restaurant'] },
+    { id:'transport', name:'Transport',         icon:'car',          color:'bg-blue-500',   keywords:['cab','auto','uber','ola','taxi','bus','train','fuel','petrol'] },
+    { id:'shopping',  name:'Shopping',          icon:'shopping-bag', color:'bg-pink-500',   keywords:['clothes','shopping','amazon','flipkart','grocery'] },
+    { id:'bills',     name:'Bills & Utilities', icon:'zap',          color:'bg-yellow-500', keywords:['bill','electricity','wifi','recharge','mobile'] },
+    { id:'home',      name:'Rent & Home',       icon:'home',         color:'bg-indigo-500', keywords:['rent','maid','maintenance'] },
+    { id:'other',     name:'Other',             icon:'wallet',       color:'bg-gray-500',   keywords:[] },
+];
+
+// ── Icon ──────────────────────────────────────────────────────────────────────
+const Icon = ({ name, size=24, className='' }) => {
+    const ref  = useRef(null);
+    const kebab = (name||'circle').replace(/([a-z0-9])([A-Z])/g,'$1-$2').toLowerCase();
+    useEffect(() => {
+        const render = () => {
+            if (ref.current && window.lucide) {
+                ref.current.innerHTML = `<i data-lucide="${kebab}"></i>`;
+                window.lucide.createIcons({ root: ref.current, attrs: { width:size, height:size, class:className } });
+            }
+        };
+        render();
+        const t = setTimeout(render, 80);
+        return () => clearTimeout(t);
+    }, [kebab, size, className]);
+    return <span ref={ref} className="inline-flex items-center justify-center" />;
+};
+
+// ── CircularProgress ──────────────────────────────────────────────────────────
+const CircularProgress = ({ percentage, isDarkMode }) => {
+    const r = 35, C = 2 * Math.PI * r;
+    const [offset, setOffset] = useState(C);
+    useEffect(() => { const t = setTimeout(() => setOffset(C - (percentage/100)*C), 100); return ()=>clearTimeout(t); }, [percentage]);
+    return (
+        <div className="relative flex items-center justify-center">
+            <svg className="transform -rotate-90 w-32 h-32 drop-shadow-lg">
+                <defs><linearGradient id="grad" x1="0%" y1="0%" x2="100%" y2="0%"><stop offset="0%" stopColor="#3b82f6"/><stop offset="100%" stopColor="#8b5cf6"/></linearGradient></defs>
+                <circle className={isDarkMode?"text-gray-800":"text-gray-100"} strokeWidth="8" stroke="currentColor" fill="transparent" r={r} cx="64" cy="64"/>
+                <circle stroke="url(#grad)" strokeWidth="8" strokeDasharray={C} strokeDashoffset={offset} strokeLinecap="round" fill="transparent" r={r} cx="64" cy="64" style={{transition:'stroke-dashoffset 1.5s cubic-bezier(0.34,1.56,0.64,1)'}}/>
+            </svg>
+            <div className="absolute flex flex-col items-center">
+                <span className={`text-2xl font-bold ${isDarkMode?"text-white":"text-gray-900"}`}>{percentage}%</span>
+                <span className={`text-[10px] font-semibold uppercase tracking-widest ${isDarkMode?"text-gray-500":"text-gray-400"}`}>Efficiency</span>
+            </div>
+        </div>
+    );
+};
+
+// ── FocusTimer ────────────────────────────────────────────────────────────────
+const FocusTimer = ({ isDarkMode }) => {
+    const [mins, setMins]     = useState(25);
+    const [left, setLeft]     = useState(25*60);
+    const [active, setActive] = useState(false);
+    useEffect(() => {
+        if (!active || left===0) return;
+        const id = setInterval(() => setLeft(t=>t-1), 1000);
+        return () => clearInterval(id);
+    }, [active, left]);
+    useEffect(() => { if (left===0) setActive(false); }, [left]);
+    const fmt2 = s => `${String(Math.floor(s/60)).padStart(2,'0')}:${String(s%60).padStart(2,'0')}`;
+    return (
+        <div className="flex flex-col items-center justify-center h-full gap-3 py-2">
+            <div className={`text-4xl font-mono font-bold tracking-wider ${isDarkMode?'text-blue-400':'text-blue-600'}`}>{fmt2(left)}</div>
+            {!active && (
+                <div className={`flex items-center gap-1.5 px-3 py-1 mt-1 rounded-md border ${isDarkMode?'bg-[#1c2128] border-gray-700':'bg-gray-50 border-gray-200'}`}>
+                    <Icon name="clock" size={14}/>
+                    <input type="number" value={mins} min="1" max="120"
+                        onChange={e=>{ const m=parseInt(e.target.value)||1; setMins(m); setLeft(m*60); }}
+                        className={`w-8 bg-transparent text-sm font-semibold text-center outline-none ${isDarkMode?'text-gray-200':'text-gray-800'}`}/>
+                    <span className={`text-xs font-medium ${isDarkMode?'text-gray-500':'text-gray-400'}`}>min</span>
+                </div>
+            )}
+            <div className="flex gap-4 mt-1">
+                <button onClick={()=>setActive(a=>!a)} className={`px-4 py-1.5 rounded-full text-sm font-semibold ${active?'bg-orange-500 hover:bg-orange-600':'bg-blue-500 hover:bg-blue-600'} text-white`}>{active?'Pause':'Start'}</button>
+                <button onClick={()=>{setActive(false);setLeft(mins*60);}} className={`px-4 py-1.5 rounded-full text-sm font-semibold ${isDarkMode?'bg-gray-700 hover:bg-gray-600 text-gray-200':'bg-gray-200 hover:bg-gray-300 text-gray-700'}`}>Reset</button>
+            </div>
+        </div>
+    );
+};
+
+// ── MiniTodoList ──────────────────────────────────────────────────────────────
+const MiniTodoList = ({ todos, onUpdate, isDarkMode }) => (
+    <div className="flex flex-col gap-2 mt-2">
+        {todos.map(todo => (
+            <div key={todo.id} className={`flex items-center gap-3 p-2.5 rounded-lg border ${isDarkMode?'bg-gray-800/50 border-gray-700':'bg-gray-50 border-gray-200'}`}>
+                <button onClick={() => onUpdate(todo.id, { text: todo.text, done: !todo.done })}
+                    className={`w-5 h-5 flex-shrink-0 rounded border flex items-center justify-center transition-colors ${todo.done?'bg-emerald-500 border-emerald-500 text-white':(isDarkMode?'border-gray-500 hover:border-gray-400':'border-gray-400 hover:border-gray-600')}`}>
+                    {todo.done && <Icon name="check" size={14}/>}
+                </button>
+                <input type="text" value={todo.text||''} placeholder="Add top priority..."
+                    onChange={e => onUpdate(todo.id, { text: e.target.value, done: todo.done })}
+                    className={`flex-1 bg-transparent text-sm outline-none ${todo.done?'line-through opacity-50':''} ${isDarkMode?'text-white':'text-gray-900'}`}/>
+            </div>
+        ))}
+    </div>
+);
+
+// ── SpendingChart ─────────────────────────────────────────────────────────────
+const SpendingChart = ({ data, isDarkMode, weekDates }) => {
+    const maxVal = Math.max(...data, 1);
+    const [ready, setReady] = useState(false);
+    useEffect(() => { const t = setTimeout(()=>setReady(true), 100); return ()=>clearTimeout(t); }, []);
+    return (
+        <div className="flex items-end justify-between h-32 gap-3 w-full px-2 pt-6">
+            {data.map((val,i) => {
+                const isToday = weekDates[i]?.isToday;
+                const h = maxVal===0 ? 0 : (val/maxVal)*100;
+                return (
+                    <div key={i} className={`flex flex-col items-center gap-2 flex-1 group cursor-default relative rounded-lg py-1 ${isToday?(isDarkMode?'bg-gray-800':'bg-emerald-50'):''}`}>
+                        <div className={`absolute -top-8 text-[10px] font-bold px-2 py-1 rounded opacity-0 group-hover:opacity-100 transition-opacity whitespace-nowrap z-10 ${isDarkMode?'bg-gray-700 text-white':'bg-gray-800 text-white'}`}>₹{val}</div>
+                        <div className="relative w-full flex justify-center items-end h-full overflow-visible">
+                            <div className={`w-full max-w-[16px] rounded-t-md transition-all duration-1000 ${val>0?'bg-emerald-500 opacity-90':(isDarkMode?'bg-gray-800':'bg-gray-100')}`} style={{height: ready?`${h}%`:'0%', transitionDelay:`${i*100}ms`}}/>
+                        </div>
+                        <span className={`text-[10px] font-bold uppercase ${isToday?'text-emerald-500':(isDarkMode?'text-gray-600':'text-gray-400')}`}>{weekDates[i]?.name.charAt(0)}</span>
+                    </div>
+                );
+            })}
+        </div>
+    );
+};
+
+// ── WeeklyTrendChart ──────────────────────────────────────────────────────────
+const WeeklyTrendChart = ({ data, isDarkMode }) => {
+    const canvasRef = useRef(null);
+    const chartRef  = useRef(null);
+    useEffect(() => {
+        if (!canvasRef.current || typeof Chart==='undefined') return;
+        if (chartRef.current) { chartRef.current.destroy(); chartRef.current=null; }
+        chartRef.current = new Chart(canvasRef.current.getContext('2d'), {
+            type: 'line',
+            data: { labels:['Mon','Tue','Wed','Thu','Fri','Sat','Sun'], datasets:[{ label:'Daily Spending', data, borderColor:'#3b82f6', backgroundColor:'rgba(59,130,246,0.1)', borderWidth:2, fill:true, tension:0.4, pointBackgroundColor:'#3b82f6', pointBorderColor:'#fff', pointBorderWidth:2, pointRadius:5, pointHoverRadius:7 }] },
+            options: { responsive:true, maintainAspectRatio:false, plugins:{legend:{display:false}},
+                scales:{ y:{beginAtZero:true, ticks:{callback:v=>'₹'+v, color:isDarkMode?'#9ca3af':'#6b7280'}, grid:{color:isDarkMode?'#374151':'#e5e7eb'}},
+                         x:{ticks:{color:isDarkMode?'#9ca3af':'#6b7280'}, grid:{color:isDarkMode?'#374151':'#e5e7eb'}} } }
+        });
+        return () => { if (chartRef.current) { chartRef.current.destroy(); chartRef.current=null; } };
+    }, [data, isDarkMode]);
+    return <canvas ref={canvasRef}/>;
+};
+
+// ── TopHabitsChart ────────────────────────────────────────────────────────────
+const TopHabitsChart = ({ habits, trackerData, isDarkMode, weekDates }) => {
+    const sorted = [...habits].map(h => {
+        const count = weekDates ? weekDates.reduce((a,d) => a + (trackerData[`${h.id}-${d.dateKey}`] ? 1 : 0), 0) : 0;
+        return { ...h, count };
+    }).sort((a,b)=>b.count-a.count).slice(0,5);
+    return (
+        <div className="flex flex-col gap-3 h-full justify-center">
+            {sorted.map((h,i) => (
+                <div key={h.id} className="flex items-center gap-3">
+                    <div className={`w-6 text-xs font-bold ${isDarkMode?'text-gray-600':'text-gray-400'}`}>0{i+1}</div>
+                    <div className="flex-1">
+                        <div className="flex justify-between text-xs mb-1">
+                            <span className={`font-medium ${isDarkMode?'text-gray-300':'text-gray-700'}`}>{h.name}</span>
+                            <span className={`font-bold ${isDarkMode?'text-gray-500':'text-gray-400'}`}>{h.count}/7</span>
+                        </div>
+                        <div className={`w-full h-1.5 rounded-full overflow-hidden ${isDarkMode?'bg-gray-800':'bg-gray-100'}`}>
+                            <div className="h-full bg-blue-500 rounded-full transition-all duration-1000" style={{width:`${(h.count/7)*100}%`}}/>
+                        </div>
+                    </div>
+                </div>
+            ))}
+        </div>
+    );
+};
+
+// ── ExpenseSummary ────────────────────────────────────────────────────────────
+const ExpenseSummary = ({ expenses, isDarkMode }) => {
+    const todayStr = formatDateKey(new Date());
+    const cm = new Date().getMonth(), cy = new Date().getFullYear();
+    const todayTotal   = expenses.filter(e=>e.expenseDate===todayStr).reduce((a,c)=>a+parseFloat(c.amount||0),0);
+    const monthly      = expenses.filter(e=>{ const d=new Date(e.expenseDate); return d.getMonth()===cm && d.getFullYear()===cy; });
+    const monthlyTotal = monthly.reduce((a,c)=>a+parseFloat(c.amount||0),0);
+    const byCat        = monthly.reduce((a,c)=>{ a[c.category]=(a[c.category]||0)+parseFloat(c.amount||0); return a; },{});
+    return (
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-6 animate-fade-in-up">
+            <div className={`p-6 rounded-xl border shadow-sm ${isDarkMode?'bg-[#161b22] border-gray-800':'bg-white border-gray-200'}`}>
+                <div className="flex items-center gap-3 mb-2"><div className={`p-2 rounded-lg ${isDarkMode?'bg-blue-500/10 text-blue-400':'bg-blue-50 text-blue-600'}`}><Icon name="wallet" size={20}/></div><span className={`text-sm font-medium ${isDarkMode?'text-gray-400':'text-gray-500'}`}>Today's Spending</span></div>
+                <div className={`text-3xl font-bold tracking-tight mt-2 ${isDarkMode?'text-white':'text-gray-900'}`}>₹{todayTotal.toFixed(2)}</div>
+            </div>
+            <div className={`p-6 rounded-xl border shadow-sm ${isDarkMode?'bg-[#161b22] border-gray-800':'bg-white border-gray-200'}`}>
+                <div className="flex items-center gap-3 mb-2"><div className={`p-2 rounded-lg ${isDarkMode?'bg-green-500/10 text-green-400':'bg-green-50 text-green-600'}`}><Icon name="pie-chart" size={20}/></div><span className={`text-sm font-medium ${isDarkMode?'text-gray-400':'text-gray-500'}`}>Monthly Total</span></div>
+                <div className={`text-3xl font-bold tracking-tight mt-2 ${isDarkMode?'text-white':'text-gray-900'}`}>₹{monthlyTotal.toFixed(2)}</div>
+            </div>
+            <div className={`p-6 rounded-xl border shadow-sm ${isDarkMode?'bg-[#161b22] border-gray-800':'bg-white border-gray-200'}`}>
+                <h3 className={`text-sm font-bold uppercase tracking-widest mb-4 ${isDarkMode?'text-gray-400':'text-gray-500'}`}>Monthly Breakdown</h3>
+                <div className="space-y-3">
+                    {categories.map(cat => {
+                        const amt = byCat[cat.id]||0; if (!amt) return null;
+                        const pct = (amt/(monthlyTotal||1))*100;
+                        return (
+                            <div key={cat.id}>
+                                <div className="flex justify-between text-xs mb-1">
+                                    <span className={`flex items-center gap-1.5 ${isDarkMode?'text-gray-300':'text-gray-700'}`}><Icon name={cat.icon} size={12}/>{cat.name}</span>
+                                    <span className="font-medium">₹{amt.toFixed(0)}</span>
+                                </div>
+                                <div className={`w-full h-1.5 rounded-full overflow-hidden ${isDarkMode?'bg-gray-800':'bg-gray-100'}`}>
+                                    <div className={`h-full ${cat.color} rounded-full transition-all duration-500`} style={{width:`${pct}%`}}/>
+                                </div>
+                            </div>
+                        );
+                    })}
+                    {Object.keys(byCat).length===0 && <div className="text-center text-xs text-gray-500 py-2">No expenses this month.</div>}
+                </div>
+            </div>
+        </div>
+    );
+};
+
+// ── AICoachView ───────────────────────────────────────────────────────────────
+const AICoachView = ({ habits, trackerData, expenses, isDarkMode, weekDates }) => {
+    const [loading,  setLoading]  = useState(false);
+    const [analysis, setAnalysis] = useState(null);
+
+    const generate = () => {
+        setLoading(true);
+        setTimeout(() => {
+            const habitSummary = habits.map(h => {
+                const count = weekDates.reduce((a,d)=>a+(trackerData[`${h.id}-${d.dateKey}`]?1:0),0);
+                return { ...h, count };
+            });
+            const total  = habitSummary.reduce((a,h)=>a+h.count,0);
+            const max    = habits.length*7;
+            const pct    = max>0 ? Math.round((total/max)*100) : 0;
+            const best   = [...habitSummary].sort((a,b)=>b.count-a.count)[0];
+            const worst  = [...habitSummary].sort((a,b)=>a.count-b.count)[0];
+            const expTotal = expenses.reduce((a,c)=>a+parseFloat(c.amount||0),0);
+            const byCat  = categories.map(cat=>({ name:cat.name, total:expenses.filter(e=>e.category===cat.id).reduce((a,c)=>a+parseFloat(c.amount||0),0) })).filter(c=>c.total>0).sort((a,b)=>b.total-a.total);
+            const top    = byCat[0];
+            setAnalysis({
+                habitAnalysis: `This week you completed ${total} of ${max} habit check-ins — ${pct}% efficiency. ${best?`Strongest: "${best.name}" (${best.count}/7).`:''} ${worst&&worst.count<worst.target?`Needs focus: "${worst.name}" only reached ${worst.count}/${worst.target} days.`:'All habits on track!'} ${pct>=70?'Excellent consistency — maintain the momentum.':pct>=40?'Moderate week. Small daily improvements compound quickly.':'A tough week still generates useful data. Plan smarter for next week.'}`,
+                financialReview: expTotal===0 ? 'No transactions logged this week. Start tracking to get insights.' : `Total logged: ₹${expTotal.toFixed(2)}. ${top?`Largest category: ${top.name} at ₹${top.total.toFixed(2)} (${Math.round((top.total/expTotal)*100)}% of total).`:''} ${expTotal>3000?'Spending elevated — review discretionary items.':'Spending appears controlled.'}`,
+                actionPlan: [
+                    worst&&worst.count<worst.target ? `Set a fixed daily alarm for "${worst.name}" to build consistency.` : `Maintain your "${best?.name}" streak — don't break the chain.`,
+                    top ? `Review ${top.name} spend (₹${top.total.toFixed(0)}) for savings opportunities.` : 'Log all expenses to unlock full spending breakdowns.',
+                    pct<100 ? 'Identify one obstacle that blocked habits this week and remove it.' : 'Perfect week! Raise a target or add a new habit.',
+                    "Block next week's habit slots in your calendar now — pre-commitment beats willpower."
+                ]
+            });
+            setLoading(false);
+        }, 800);
+    };
+
+    return (
+        <div className="flex flex-col items-center justify-center min-h-[400px] animate-fade-in-up">
+            {!analysis && !loading && (
+                <div className="text-center max-w-md">
+                    <div className={`w-20 h-20 mx-auto rounded-3xl flex items-center justify-center mb-6 ${isDarkMode?'bg-blue-500/10 text-blue-400':'bg-blue-50 text-blue-600'}`}><Icon name="activity" size={40}/></div>
+                    <h2 className={`text-2xl font-bold mb-2 ${isDarkMode?'text-white':'text-gray-900'}`}>Ready for your review?</h2>
+                    <p className={`text-sm mb-6 ${isDarkMode?'text-gray-400':'text-gray-500'}`}>Analyses your real habit + expense data from MySQL.</p>
+                    <button onClick={generate} className="px-8 py-3 bg-blue-600 hover:bg-blue-700 text-white rounded-xl font-semibold shadow-lg flex items-center gap-2 mx-auto">
+                        <Icon name="bot" size={20}/> Analyse My Week
+                    </button>
+                </div>
+            )}
+            {loading && (
+                <div className="text-center">
+                    <div className="w-10 h-10 border-4 border-blue-500 border-t-transparent rounded-full animate-spin mx-auto mb-4"/>
+                    <p className={isDarkMode?'text-gray-400':'text-gray-600'}>Generating analysis…</p>
+                </div>
+            )}
+            {analysis && (
+                <div className="w-full max-w-3xl flex flex-col gap-6 animate-fade-in">
+                    <div className="flex justify-between items-center px-2">
+                        <h2 className={`text-xl font-bold ${isDarkMode?'text-white':'text-gray-900'}`}>Weekly Executive Summary</h2>
+                        <button onClick={()=>setAnalysis(null)} className={`p-2 rounded-full ${isDarkMode?'hover:bg-gray-800 text-gray-400':'hover:bg-gray-200 text-gray-600'}`}><Icon name="x" size={20}/></button>
+                    </div>
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                        <div className={`p-6 rounded-xl border shadow-sm ${isDarkMode?'bg-[#161b22] border-gray-800':'bg-white border-gray-200'}`}>
+                            <div className="flex items-center gap-2 mb-4"><Icon name="activity" size={18}/><h3 className={`text-sm font-bold uppercase tracking-widest ${isDarkMode?'text-gray-400':'text-gray-500'}`}>Habit Analysis</h3></div>
+                            <p className={`text-sm leading-relaxed ${isDarkMode?'text-gray-300':'text-gray-700'}`}>{analysis.habitAnalysis}</p>
+                        </div>
+                        <div className={`p-6 rounded-xl border shadow-sm ${isDarkMode?'bg-[#161b22] border-gray-800':'bg-white border-gray-200'}`}>
+                            <div className="flex items-center gap-2 mb-4"><Icon name="wallet" size={18}/><h3 className={`text-sm font-bold uppercase tracking-widest ${isDarkMode?'text-gray-400':'text-gray-500'}`}>Financial Review</h3></div>
+                            <p className={`text-sm leading-relaxed ${isDarkMode?'text-gray-300':'text-gray-700'}`}>{analysis.financialReview}</p>
+                        </div>
+                    </div>
+                    <div className={`p-6 rounded-xl border shadow-sm ${isDarkMode?'bg-[#161b22] border-gray-800':'bg-white border-gray-200'}`}>
+                        <div className="flex items-center gap-2 mb-4"><Icon name="target" size={18}/><h3 className={`text-sm font-bold uppercase tracking-widest ${isDarkMode?'text-gray-400':'text-gray-500'}`}>Action Plan</h3></div>
+                        <ul className="space-y-3">
+                            {analysis.actionPlan?.map((item,i)=>(
+                                <li key={i} className={`flex gap-3 text-sm leading-relaxed ${isDarkMode?'text-gray-300':'text-gray-700'}`}>
+                                    <div className="mt-1 w-1.5 h-1.5 rounded-full bg-orange-500 shrink-0"/>
+                                    <span>{item}</span>
+                                </li>
+                            ))}
+                        </ul>
+                    </div>
+                </div>
+            )}
+        </div>
+    );
+};
+
+// ── Main App ──────────────────────────────────────────────────────────────────
+const App = () => {
+    const [habits,          setHabits]          = useState([]);
+    const [trackerData,     setTrackerData]     = useState({});   // { "habitId-dateKey": true/false }
+    const [expenses,        setExpenses]        = useState([]);
+    const [todos,           setTodos]           = useState([]);
+    const [isDarkMode,      setIsDarkMode]      = useState(false);
+    const [activeTab,       setActiveTab]       = useState('habits');
+    const [isEditingHabits, setIsEditingHabits] = useState(false);
+    const [weekStart,       setWeekStart]       = useState(new Date());
+    const [weekDates,       setWeekDates]       = useState([]);
+    const [newExpense,      setNewExpense]      = useState({ amount:'', category:'food', desc:'', date: formatDateKey(new Date()) });
+    const [isListening,     setIsListening]     = useState(false);
+    const [loading,         setLoading]         = useState(true);
+    const [error,           setError]           = useState(null);
+    const fileInputRef = useRef(null);
+
+    // ── Compute week dates ────────────────────────────────────────────────────
+    useEffect(() => { setWeekDates(getWeekDates(weekStart)); }, [weekStart]);
+
+    // ── Dark mode body ────────────────────────────────────────────────────────
+    useEffect(() => {
+        document.body.className = isDarkMode ? 'bg-[#0F1117] text-gray-100' : 'bg-gray-50 text-gray-900';
+    }, [isDarkMode]);
+
+    // ── Initial data load from Spring Boot / MySQL ────────────────────────────
+    useEffect(() => {
+        const load = async () => {
+            try {
+                const [h, e, t] = await Promise.all([
+                    get('/habits'),
+                    get('/expenses'),
+                    get('/todos'),
+                ]);
+                setHabits(h || []);
+                setExpenses(e || []);
+                setTodos(t || []);
+                setError(null);
+            } catch (err) {
+                setError('Cannot connect to backend. Make sure Spring Boot is running on port 8080.');
+            } finally {
+                setLoading(false);
+            }
+        };
+        load();
+    }, []);
+
+    // ── Load habit logs for the current week ──────────────────────────────────
+    useEffect(() => {
+        if (weekDates.length === 0) return;
+        const from = weekDates[0].dateKey;
+        const to   = weekDates[6].dateKey;
+        get(`/habits/logs?from=${from}&to=${to}`)
+            .then(logs => {
+                const map = {};
+                (logs||[]).forEach(l => {
+                    if (l.completed) map[`${l.habitId}-${l.logDate}`] = true;
+                });
+                setTrackerData(map);
+            })
+            .catch(() => {});
+    }, [weekDates]);
+
+    // ── Habit toggle ──────────────────────────────────────────────────────────
+    const toggleDay = async (habitId, dateKey) => {
+        // Optimistic UI update
+        const key = `${habitId}-${dateKey}`;
+        setTrackerData(prev => ({ ...prev, [key]: !prev[key] }));
+        try {
+            const log = await post(`/habits/${habitId}/toggle`, { date: dateKey });
+            setTrackerData(prev => ({ ...prev, [key]: log.completed }));
+        } catch {
+            // Revert on failure
+            setTrackerData(prev => ({ ...prev, [key]: !prev[key] }));
+        }
+    };
+
+    // ── Update habit name / target ────────────────────────────────────────────
+    const updateHabit = async (id, field, value) => {
+        const habit = habits.find(h => h.id === id);
+        if (!habit) return;
+        const updated = { ...habit, [field]: value };
+        setHabits(prev => prev.map(h => h.id === id ? updated : h));
+        try { await put(`/habits/${id}`, updated); } catch {}
+    };
+
+    // ── Add expense ───────────────────────────────────────────────────────────
+    const addExpense = async () => {
+        if (!newExpense.amount || isNaN(parseFloat(newExpense.amount))) return;
+        const body = {
+            amount:      parseFloat(newExpense.amount),
+            category:    newExpense.category,
+            description: newExpense.desc,
+            expenseDate: newExpense.date,
+        };
+        try {
+            const saved = await post('/expenses', body);
+            setExpenses(prev => [saved, ...prev]);
+            setNewExpense({ amount:'', category:'food', desc:'', date: formatDateKey(new Date()) });
+        } catch { alert('Failed to save expense. Check backend connection.'); }
+    };
+
+    // ── Delete expense ────────────────────────────────────────────────────────
+    const deleteExpense = async (id) => {
+        setExpenses(prev => prev.filter(e => e.id !== id));
+        try { await del(`/expenses/${id}`); } catch {}
+    };
+
+    // ── Update todo ───────────────────────────────────────────────────────────
+    const updateTodo = async (id, data) => {
+        setTodos(prev => prev.map(t => t.id === id ? { ...t, ...data } : t));
+        try { await put(`/todos/${id}`, data); } catch {}
+    };
+
+    // ── Voice input ───────────────────────────────────────────────────────────
+    const startListening = () => {
+        const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+        if (!SR) { alert('Voice input requires Chrome browser.'); return; }
+        const rec = new SR(); rec.lang='en-IN'; rec.interimResults=false;
+        rec.onstart  = () => setIsListening(true);
+        rec.onend    = () => setIsListening(false);
+        rec.onerror  = () => setIsListening(false);
+        rec.onresult = ev => {
+            const t = ev.results[0][0].transcript.toLowerCase();
+            const m = t.match(/(\d+)/);
+            if (m) {
+                let cat='other';
+                for (const c of categories) { if (c.keywords.some(k=>t.includes(k))) { cat=c.id; break; } }
+                setNewExpense(p => ({ ...p, amount:m[1], category:cat, desc:t.charAt(0).toUpperCase()+t.slice(1) }));
+            } else { alert(`Heard: "${t}" — no amount found.`); }
+        };
+        rec.start();
+    };
+
+    // ── Derived values ────────────────────────────────────────────────────────
+    const getProgress = (hId) => weekDates.reduce((a,d)=>a+(trackerData[`${hId}-${d.dateKey}`]?1:0),0);
+    const changeWeek  = (d)   => { const n=new Date(weekStart); n.setDate(n.getDate()+d*7); setWeekStart(n); };
+
+    const weeklySpendingData = weekDates.map(d =>
+        expenses.filter(e => e.expenseDate === d.dateKey).reduce((a,c)=>a+parseFloat(c.amount||0),0)
+    );
+    const weeklyEfficiency = Math.round(
+        (weekDates.reduce((a,d)=>a+habits.reduce((ha,h)=>ha+(trackerData[`${h.id}-${d.dateKey}`]?1:0),0),0) / (habits.length*7||1)) * 100
+    );
+
+    const calculateStreak = (habitId) => {
+        let streak=0, cursor=new Date();
+        for (let i=0; i<365; i++) {
+            const dk = formatDateKey(cursor);
+            if (trackerData[`${habitId}-${dk}`]) { streak++; cursor.setDate(cursor.getDate()-1); }
+            else if (i===0) { cursor.setDate(cursor.getDate()-1); }
+            else break;
+        }
+        return streak;
+    };
+
+    // ── Render: Loading ───────────────────────────────────────────────────────
+    if (loading) return (
+        <div className="flex items-center justify-center min-h-screen">
+            <div className="text-center">
+                <div className="w-12 h-12 border-4 border-blue-500 border-t-transparent rounded-full animate-spin mx-auto mb-4"/>
+                <p className="text-gray-500 text-sm">Connecting to MySQL via Spring Boot…</p>
+            </div>
+        </div>
+    );
+
+    // ── Render: Error ─────────────────────────────────────────────────────────
+    if (error) return (
+        <div className="flex items-center justify-center min-h-screen p-8">
+            <div className="max-w-md w-full bg-red-50 border border-red-200 rounded-2xl p-8 text-center">
+                <div className="w-16 h-16 bg-red-100 rounded-2xl flex items-center justify-center mx-auto mb-4"><Icon name="wifi-off" size={32} className="text-red-500"/></div>
+                <h2 className="text-xl font-bold text-red-700 mb-2">Backend Not Reachable</h2>
+                <p className="text-sm text-red-600 mb-6">{error}</p>
+                <div className="text-left bg-white rounded-xl p-4 border border-red-100 text-xs text-gray-700 space-y-1 mb-6">
+                    <p className="font-bold text-gray-900 mb-2">To fix this:</p>
+                    <p>1. Open a terminal in the <code className="bg-gray-100 px-1 rounded">lifeos/</code> folder</p>
+                    <p>2. Run: <code className="bg-gray-100 px-1 rounded">mvn spring-boot:run</code></p>
+                    <p>3. Make sure MySQL is running on port 3306</p>
+                    <p>4. Check <code className="bg-gray-100 px-1 rounded">application.properties</code> credentials</p>
+                </div>
+                <button onClick={()=>window.location.reload()} className="px-6 py-2 bg-red-600 hover:bg-red-700 text-white rounded-xl font-semibold text-sm">Retry Connection</button>
+            </div>
+        </div>
+    );
+
+    // ── Render: Main App ──────────────────────────────────────────────────────
+    return (
+        <div className="w-full max-w-7xl mx-auto p-4 md:p-8 lg:p-12">
+
+            {/* Header */}
+            <div className="flex flex-col md:flex-row justify-between items-center mb-8 gap-4 animate-fade-in">
+                <div className="flex items-center gap-3 w-full md:w-auto">
+                    <div className={`p-2 rounded-lg ${isDarkMode?'bg-blue-500/10 text-blue-400':'bg-gray-900 text-white'}`}><Icon name="activity" size={20}/></div>
+                    <div><h1 className="font-semibold text-lg tracking-tight leading-none">LifeOS</h1><p className={`text-xs mt-1 ${isDarkMode?'text-gray-500':'text-gray-400'}`}>Habits & Finance · MySQL</p></div>
+                </div>
+                <div className={`flex p-1 rounded-lg ${isDarkMode?'bg-gray-800':'bg-gray-100'}`}>
+                    {['habits','finance','coach'].map(tab=>(
+                        <button key={tab} onClick={()=>setActiveTab(tab)} className={`px-4 py-1.5 rounded-md text-sm font-medium capitalize transition-all ${activeTab===tab?(isDarkMode?'bg-gray-700 text-white shadow':'bg-white text-gray-900 shadow'):'text-gray-500'}`}>
+                            {tab==='coach'?<span className="flex items-center gap-1"><Icon name="bot" size={14}/> AI Coach</span>:tab}
+                        </button>
+                    ))}
+                </div>
+                <div className="flex items-center gap-2">
+                    <div className={`hidden md:flex text-xs font-medium mr-2 px-2 py-1 rounded items-center gap-1 ${isDarkMode?'bg-gray-800 text-emerald-400':'bg-emerald-50 text-emerald-600'}`}>
+                        <Icon name="database" size={12}/> MySQL
+                    </div>
+                    <button onClick={()=>setIsDarkMode(d=>!d)} className={`p-2 rounded-md border transition-all ${isDarkMode?'bg-[#161b22] border-gray-800 text-gray-400':'bg-white border-gray-200 text-gray-600'}`}>
+                        {isDarkMode?<Icon name="sun" size={16}/>:<Icon name="moon" size={16}/>}
+                    </button>
+                </div>
+            </div>
+
+            {/* ── Habits Tab ── */}
+            {activeTab==='habits' && (
+                <div className="animate-fade-in-up">
+                    <div className="flex items-center justify-between mb-6">
+                        <button onClick={()=>changeWeek(-1)} className={`p-2 rounded-full ${isDarkMode?'hover:bg-gray-800 text-gray-400':'hover:bg-gray-100 text-gray-600'}`}><Icon name="arrow-left" size={16}/></button>
+                        <div className="text-center">
+                            <span className={`text-sm font-bold block ${isDarkMode?'text-white':'text-gray-900'}`}>{weekDates[0]?.month} {weekDates[0]?.dateNum} – {weekDates[6]?.month} {weekDates[6]?.dateNum}</span>
+                            <span className="text-xs text-gray-500">Current Week</span>
+                        </div>
+                        <button onClick={()=>changeWeek(1)} className={`p-2 rounded-full ${isDarkMode?'hover:bg-gray-800 text-gray-400':'hover:bg-gray-100 text-gray-600'}`}><Icon name="arrow-right" size={16}/></button>
+                    </div>
+
+                    <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mb-8">
+                        <div className={`p-6 rounded-xl border shadow-sm flex flex-col justify-between ${isDarkMode?'bg-[#161b22] border-gray-800':'bg-white border-gray-200'}`}>
+                            <div className="flex justify-between items-start">
+                                <div><div className={`text-3xl font-bold ${isDarkMode?'text-white':'text-gray-900'}`}>{weeklyEfficiency}%</div><div className={`text-xs ${isDarkMode?'text-gray-400':'text-gray-500'}`}>Weekly Efficiency</div></div>
+                                <CircularProgress percentage={weeklyEfficiency} isDarkMode={isDarkMode}/>
+                            </div>
+                        </div>
+                        <div className={`p-6 rounded-xl border shadow-sm ${isDarkMode?'bg-[#161b22] border-gray-800':'bg-white border-gray-200'}`}>
+                            <div className={`text-3xl font-bold ${isDarkMode?'text-white':'text-gray-900'}`}>🔥 {habits.length>0?calculateStreak(habits[0].id):0}</div>
+                            <div className={`text-xs mt-1 ${isDarkMode?'text-gray-400':'text-gray-500'}`}>Current Streak (Days)</div>
+                            <div className={`text-[11px] mt-3 ${isDarkMode?'text-gray-500':'text-gray-400'}`}>Keep the momentum going!</div>
+                        </div>
+                        <div className={`p-6 rounded-xl border shadow-sm flex flex-col justify-between ${isDarkMode?'bg-[#161b22] border-gray-800':'bg-white border-gray-200'}`}>
+                            <div className="flex justify-between items-center mb-2">
+                                <div className={`text-sm font-medium ${isDarkMode?'text-gray-400':'text-gray-500'}`}>Focus Timer</div>
+                                <Icon name="timer" size={16}/>
+                            </div>
+                            <FocusTimer isDarkMode={isDarkMode}/>
+                        </div>
+                    </div>
+
+                    {/* Habit grid */}
+                    <div className={`border rounded-xl shadow-sm overflow-hidden mb-8 ${isDarkMode?'bg-[#161b22] border-gray-800':'bg-white border-gray-200'}`}>
+                        <div className={`grid grid-cols-[2fr_repeat(7,1fr)_1fr] gap-px border-b ${isDarkMode?'bg-gray-800 border-gray-800':'bg-gray-100 border-gray-200'}`}>
+                            <div className={`p-4 text-[10px] font-bold uppercase tracking-widest flex items-center justify-between ${isDarkMode?'bg-[#161b22] text-gray-500':'bg-gray-50/50 text-gray-500'}`}>
+                                <span>Habit</span>
+                                <button onClick={()=>setIsEditingHabits(v=>!v)} className={`p-1 rounded ${isDarkMode?'hover:bg-gray-700':'hover:bg-gray-200'}`}>
+                                    {isEditingHabits?<Icon name="save" size={12} className="text-blue-500"/>:<Icon name="edit-2" size={12}/>}
+                                </button>
+                            </div>
+                            {weekDates.map((d,i)=>(
+                                <div key={i} className={`p-3 flex flex-col items-center justify-center text-[10px] font-bold uppercase tracking-widest ${d.isToday?(isDarkMode?'bg-blue-900/20 text-blue-400':'bg-blue-50 text-blue-600'):(isDarkMode?'bg-[#161b22] text-gray-500':'bg-gray-50/50 text-gray-500')}`}>
+                                    <span>{d.name}</span><span className="text-[9px] opacity-60 mt-0.5">{d.dateNum}</span>
+                                </div>
+                            ))}
+                            <div className={`p-4 text-center text-[10px] font-bold uppercase tracking-widest ${isDarkMode?'bg-[#161b22] text-gray-500':'bg-gray-50/50 text-gray-500'}`}>%</div>
+                        </div>
+                        <div className={`divide-y ${isDarkMode?'divide-gray-800':'divide-gray-100'}`}>
+                            {habits.map(habit=>{
+                                const progress = getProgress(habit.id);
+                                const met = progress >= habit.target;
+                                return (
+                                    <div key={habit.id} className={`group grid grid-cols-[2fr_repeat(7,1fr)_1fr] gap-px transition-colors relative ${met?(isDarkMode?'bg-blue-900/10':'bg-blue-50/30'):(isDarkMode?'bg-[#161b22] hover:bg-[#1c2128]':'bg-white hover:bg-gray-50/50')}`}>
+                                        {met && <div className="absolute left-0 top-0 bottom-0 w-1 bg-gradient-to-b from-blue-400 to-indigo-500 animate-pulse"/>}
+                                        <div className="p-4 flex items-center gap-3">
+                                            <div className={`p-2 rounded-md border ${met?'bg-blue-100 border-blue-200 text-blue-600':(isDarkMode?'bg-[#0d1117] text-gray-400 border-transparent':'bg-gray-100 text-gray-600 border-transparent')}`}><Icon name={habit.icon} size={16}/></div>
+                                            <div className="flex flex-col w-full">
+                                                {isEditingHabits
+                                                    ? <input type="text" value={habit.name} onChange={e=>updateHabit(habit.id,'name',e.target.value)} className={`text-sm font-medium bg-transparent border-b border-gray-300 focus:border-blue-500 outline-none w-full ${isDarkMode?'text-white':'text-gray-900'}`}/>
+                                                    : <span className={`font-medium text-sm ${isDarkMode?'text-gray-200':'text-gray-900'}`}>{habit.name}</span>
+                                                }
+                                                <div className="flex items-center gap-2">
+                                                    {isEditingHabits
+                                                        ? <div className="flex items-center gap-1"><span className="text-[10px] text-gray-500">Target:</span><input type="number" value={habit.target} min="1" max="7" onChange={e=>updateHabit(habit.id,'target',parseInt(e.target.value)||1)} className={`text-[10px] w-8 bg-transparent border-b border-gray-300 text-center ${isDarkMode?'text-gray-400':'text-gray-500'}`}/></div>
+                                                        : <span className={`text-[10px] ${isDarkMode?'text-gray-500':'text-gray-400'}`}>Streak: {calculateStreak(habit.id)} days</span>
+                                                    }
+                                                </div>
+                                            </div>
+                                        </div>
+                                        {weekDates.map((d,i)=>(
+                                            <div key={i} className={`relative flex items-center justify-center p-2 border-l border-transparent ${d.isToday?(isDarkMode?'bg-blue-900/10':'bg-blue-50/30'):''}`}>
+                                                <button onClick={()=>toggleDay(habit.id, d.dateKey)}
+                                                    className={`w-8 h-8 rounded-md flex items-center justify-center transition-all duration-200 active:scale-90 ${trackerData[`${habit.id}-${d.dateKey}`]?(isDarkMode?'bg-blue-600 text-white hover:bg-blue-500':'bg-gray-900 text-white hover:bg-black'):'bg-transparent text-transparent hover:bg-gray-500/10'}`}>
+                                                    <Icon name="check" size={16}/>
+                                                </button>
+                                            </div>
+                                        ))}
+                                        <div className="p-4 flex items-center justify-center">
+                                            <span className={`text-xs font-bold ${met?'text-blue-500':(isDarkMode?'text-gray-500':'text-gray-400')}`}>{Math.round((progress/(habit.target||1))*100)}%</span>
+                                        </div>
+                                    </div>
+                                );
+                            })}
+                        </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                        <div className={`p-6 rounded-xl border shadow-sm ${isDarkMode?'bg-[#161b22] border-gray-800':'bg-white border-gray-200'}`}>
+                            <h3 className={`text-sm font-bold uppercase tracking-widest mb-4 ${isDarkMode?'text-gray-400':'text-gray-500'}`}>Priorities</h3>
+                            <MiniTodoList todos={todos} onUpdate={updateTodo} isDarkMode={isDarkMode}/>
+                        </div>
+                        <div className={`p-6 rounded-xl border shadow-sm ${isDarkMode?'bg-[#161b22] border-gray-800':'bg-white border-gray-200'}`}>
+                            <div className="flex justify-between items-center mb-6">
+                                <h3 className={`text-sm font-bold uppercase tracking-widest ${isDarkMode?'text-gray-400':'text-gray-500'}`}>Top Daily Habits</h3>
+                                <div className={`text-xs px-2 py-1 rounded border ${isDarkMode?'border-gray-700 text-gray-400':'border-gray-200 text-gray-500'}`}>This Week</div>
+                            </div>
+                            <TopHabitsChart habits={habits} trackerData={trackerData} isDarkMode={isDarkMode} weekDates={weekDates}/>
+                        </div>
+                    </div>
+                </div>
+            )}
+
+            {/* ── Finance Tab ── */}
+            {activeTab==='finance' && (
+                <div className="animate-fade-in-up">
+                    <ExpenseSummary expenses={expenses} isDarkMode={isDarkMode}/>
+
+                    <div className={`mt-6 p-6 rounded-xl border shadow-sm ${isDarkMode?'bg-[#161b22] border-gray-800':'bg-white border-gray-200'}`}>
+                        <div className="flex items-center justify-between mb-2">
+                            <div className="flex items-center gap-3"><div className={`p-2 rounded-lg ${isDarkMode?'bg-emerald-500/10 text-emerald-400':'bg-emerald-50 text-emerald-600'}`}><Icon name="bar-chart-3" size={20}/></div><span className={`text-sm font-bold uppercase tracking-widest ${isDarkMode?'text-gray-400':'text-gray-500'}`}>Weekly Spending</span></div>
+                            <span className={`text-xs ${isDarkMode?'text-gray-500':'text-gray-400'}`}>{weekDates[0]?.month} {weekDates[0]?.dateNum} – {weekDates[6]?.month} {weekDates[6]?.dateNum}</span>
+                        </div>
+                        <SpendingChart data={weeklySpendingData} isDarkMode={isDarkMode} weekDates={weekDates}/>
+                    </div>
+
+                    <div className={`mt-6 p-6 rounded-xl border shadow-sm ${isDarkMode?'bg-[#161b22] border-gray-800':'bg-white border-gray-200'}`}>
+                        <div className="flex items-center gap-3 mb-6"><div className={`p-2 rounded-lg ${isDarkMode?'bg-blue-500/10 text-blue-400':'bg-blue-50 text-blue-600'}`}><Icon name="trending-up" size={20}/></div><span className={`text-sm font-bold uppercase tracking-widest ${isDarkMode?'text-gray-400':'text-gray-500'}`}>Weekly Trend</span></div>
+                        <div style={{height:'300px', position:'relative'}}><WeeklyTrendChart data={weeklySpendingData} isDarkMode={isDarkMode}/></div>
+                    </div>
+
+                    <div className="mt-8 grid grid-cols-1 lg:grid-cols-3 gap-8">
+                        <div className={`p-6 rounded-xl border shadow-sm h-fit ${isDarkMode?'bg-[#161b22] border-gray-800':'bg-white border-gray-200'}`}>
+                            <div className="flex items-center justify-between mb-6">
+                                <h3 className={`text-sm font-bold uppercase tracking-widest ${isDarkMode?'text-gray-400':'text-gray-500'}`}>Log Expense</h3>
+                                <button onClick={startListening} className={`p-2 rounded-full transition-all ${isListening?'bg-red-500 text-white listening-pulse':(isDarkMode?'bg-blue-600 text-white':'bg-blue-500 text-white')}`}><Icon name="mic" size={16}/></button>
+                            </div>
+                            <div className="space-y-4">
+                                <div><label className={`block text-xs font-medium mb-1.5 ${isDarkMode?'text-gray-400':'text-gray-600'}`}>Amount</label><div className="relative"><span className="absolute left-3 top-2.5 text-gray-500">₹</span><input type="number" value={newExpense.amount} min="0" onChange={e=>setNewExpense(p=>({...p,amount:e.target.value}))} className={`w-full pl-7 pr-3 py-2 text-sm rounded-lg border outline-none ${isDarkMode?'bg-gray-800 border-gray-700 text-white':'bg-white border-gray-300 text-gray-900'}`} placeholder="0.00"/></div></div>
+                                <div><label className={`block text-xs font-medium mb-1.5 ${isDarkMode?'text-gray-400':'text-gray-600'}`}>Date</label><input type="date" value={newExpense.date} onChange={e=>setNewExpense(p=>({...p,date:e.target.value}))} className={`w-full px-3 py-2 text-sm rounded-lg border outline-none ${isDarkMode?'bg-gray-800 border-gray-700 text-white':'bg-white border-gray-300 text-gray-900'}`}/></div>
+                                <div><label className={`block text-xs font-medium mb-1.5 ${isDarkMode?'text-gray-400':'text-gray-600'}`}>Category</label>
+                                    <div className="grid grid-cols-3 gap-2">
+                                        {categories.map(cat=>(
+                                            <button key={cat.id} type="button" onClick={()=>setNewExpense(p=>({...p,category:cat.id}))} className={`flex flex-col items-center justify-center p-2 rounded-lg border text-xs transition-all ${newExpense.category===cat.id?(isDarkMode?'bg-blue-600 border-blue-600 text-white':'bg-blue-50 border-blue-500 text-blue-700'):(isDarkMode?'bg-gray-800 border-gray-700 text-gray-400':'bg-white border-gray-200 text-gray-600')}`}>
+                                                <Icon name={cat.icon} size={16} className="mb-1"/>{cat.name.split(' ')[0]}
+                                            </button>
+                                        ))}
+                                    </div>
+                                </div>
+                                <div><label className={`block text-xs font-medium mb-1.5 ${isDarkMode?'text-gray-400':'text-gray-600'}`}>Note</label><input type="text" value={newExpense.desc} onChange={e=>setNewExpense(p=>({...p,desc:e.target.value}))} onKeyDown={e=>e.key==='Enter'&&addExpense()} className={`w-full px-3 py-2 text-sm rounded-lg border outline-none ${isDarkMode?'bg-gray-800 border-gray-700 text-white':'bg-white border-gray-300 text-gray-900'}`} placeholder="Lunch, etc."/></div>
+                                <button onClick={addExpense} className="w-full py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-sm font-medium flex items-center justify-center gap-2"><Icon name="plus" size={16}/> Add Transaction</button>
+                            </div>
+                        </div>
+
+                        <div className={`lg:col-span-2 p-6 rounded-xl border shadow-sm ${isDarkMode?'bg-[#161b22] border-gray-800':'bg-white border-gray-200'}`}>
+                            <h3 className={`text-sm font-bold uppercase tracking-widest mb-6 ${isDarkMode?'text-gray-400':'text-gray-500'}`}>Recent Activity</h3>
+                            <div className="space-y-4 max-h-[500px] overflow-y-auto pr-2 custom-scrollbar">
+                                {expenses.length===0
+                                    ? <div className="text-center py-10 text-gray-500 text-sm">No transactions yet.</div>
+                                    : [...expenses].sort((a,b)=>new Date(b.expenseDate)-new Date(a.expenseDate)).map(ex=>{
+                                        const cat = categories.find(c=>c.id===ex.category)||categories[5];
+                                        return (
+                                            <div key={ex.id} className={`flex items-center justify-between p-3 rounded-lg border ${isDarkMode?'bg-gray-800/50 border-gray-800':'bg-gray-50 border-gray-100'}`}>
+                                                <div className="flex items-center gap-4">
+                                                    <div className={`p-2.5 rounded-full ${cat.color} text-white`}><Icon name={cat.icon} size={16}/></div>
+                                                    <div>
+                                                        <div className={`text-sm font-semibold ${isDarkMode?'text-gray-200':'text-gray-900'}`}>{ex.description||cat.name}</div>
+                                                        <div className="text-xs text-gray-500">{ex.expenseDate}</div>
+                                                    </div>
+                                                </div>
+                                                <div className="flex items-center gap-4">
+                                                    <span className={`font-mono font-bold ${isDarkMode?'text-white':'text-gray-900'}`}>-₹{parseFloat(ex.amount||0).toFixed(2)}</span>
+                                                    <button onClick={()=>deleteExpense(ex.id)} className="p-1.5 text-gray-400 hover:text-red-500"><Icon name="trash-2" size={16}/></button>
+                                                </div>
+                                            </div>
+                                        );
+                                    })
+                                }
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            )}
+
+            {/* ── AI Coach Tab ── */}
+            {activeTab==='coach' && (
+                <AICoachView habits={habits} trackerData={trackerData} expenses={expenses} isDarkMode={isDarkMode} weekDates={weekDates}/>
+            )}
+        </div>
+    );
+};
+
+ReactDOM.createRoot(document.getElementById('root')).render(<App/>);
+</script>
+</body>
+</html>
